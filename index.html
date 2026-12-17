@@ -81,7 +81,7 @@
       transform: translate(-50%, -50%) rotate(-15deg);
       width: 620px;
       max-width: 90%;
-      opacity: 0.23; /* 기존보다 10% 더 진하고 선명하게 */
+      opacity: 0.23;
       pointer-events: none;
       z-index: 99;
       user-select: none;
@@ -242,7 +242,7 @@
         <input type="number" id="v1Nom" value="22900">
       </div>
       <div>
-        <label>2차측 정격 선간전압 (V) *</label>
+        <label>2차측(측정측) 정격 선간전압 (V) *</label>
         <input type="number" id="v2Nom" value="380">
       </div>
       <div>
@@ -324,7 +324,7 @@
 
   dropzone.addEventListener('click', () => fileInput.click());
   dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('dragover'); });
-  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dropzone'));
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
   dropzone.addEventListener('drop', e => {
     e.preventDefault();
     dropzone.classList.remove('dragover');
@@ -369,7 +369,7 @@
     const info = {
       fileId: "6315", version: "3.10,'00", serial: "08493169", mac: "E9_DD_34_28_95_EA",
       idNum: "00-001", interval: "2분 (120초)", demTarget: "100.00 kW", demInterval: "30분",
-      voltRange: "1000V", sensorType: "8124_8130", currRange: "100.0 A"
+      voltRange: "1000V", sensorType: "8124_8130", currRange: "100.0 A", nomVolt: ""
     };
     if (!text) return info;
     const lines = text.split(/\r?\n/);
@@ -379,11 +379,33 @@
       if (p[0] === "SERIAL NUMBER") info.serial = p[2] || info.serial;
       if (p[0] === "MAC ADDRESS") info.mac = p[2] || info.mac;
       if (p[0] === "ID NUMBER") info.idNum = p[2] || info.idNum;
+      if (p[0] === "INTERVAL") info.interval = p[2] || info.interval;
+      if (p[0] === "DEMAND TARGET") info.demTarget = p[2] || info.demTarget;
+      if (p[0] === "DEMAND INTERVAL") info.demInterval = p[2] || info.demInterval;
+      if (p[0] === "NOMINAL VOLTAGE") info.nomVolt = p[2] || info.nomVolt;
       if (p[0] === "VOLT RANGE") info.voltRange = p[2] || info.voltRange;
       if (p[0] === "SENSOR TYPE") info.sensorType = p.slice(2, 6).filter(Boolean).join(', ');
       if (p[0] === "CURRENT RANGE") info.currRange = p.slice(2, 6).filter(Boolean).join(', ');
     });
     return info;
+  }
+
+  function parseEvts(text) {
+    const counts = { trs: 0, intr: 0, dip: 0, swell: 0, inrush: 0 };
+    if (!text) return counts;
+    const lines = text.split(/\r?\n/);
+    const hIdx = lines.findIndex(l => l.includes("Transient[S/E]"));
+    if (hIdx === -1) return counts;
+    for (let i = hIdx + 1; i < lines.length; i++) {
+      if (!lines[i].trim()) continue;
+      const c = lines[i].split(',').map(s => s.trim());
+      if (c[4] === '1') counts.trs++;
+      if (c[6] === '1') counts.intr++;
+      if (c[8] === '1') counts.dip++;
+      if (c[10] === '1') counts.swell++;
+      if (c[12] === '1') counts.inrush++;
+    }
+    return counts;
   }
 
   function parseInps(text, vt, ct) {
@@ -410,6 +432,10 @@
     return rows.map(r => {
       const dt = `${r["DATE"].replace(/\//g, '-')} ${r["TIME"]}`;
       const timeShort = r["TIME"].slice(0, 5);
+      const qMaxRaw = Math.abs(num(r, "MAX_Q[var]", vt*ct));
+      const qMinRaw = Math.abs(num(r, "MIN_Q[var]", vt*ct));
+      const pfMaxRaw = Math.abs(num(r, "MAX_PF[_]"));
+      const pfMinRaw = Math.abs(num(r, "MIN_PF[_]"));
       return {
         date: r["DATE"].replace(/\//g, '-'),
         time: r["TIME"],
@@ -430,11 +456,15 @@
         p3: num(r, "AVG_P3[W]", vt*ct)/1000, p3Max: num(r, "MAX_P3[W]", vt*ct)/1000, p3Min: num(r, "MIN_P3[W]", vt*ct)/1000,
         pTot: num(r, "AVG_P[W]", vt*ct)/1000, pTotMax: num(r, "MAX_P[W]", vt*ct)/1000, pTotMin: num(r, "MIN_P[W]", vt*ct)/1000,
         q1: Math.abs(num(r, "AVG_Q1[var]", vt*ct))/1000, q2: Math.abs(num(r, "AVG_Q2[var]", vt*ct))/1000, q3: Math.abs(num(r, "AVG_Q3[var]", vt*ct))/1000,
-        qTot: Math.abs(num(r, "AVG_Q[var]", vt*ct))/1000, qTotMax: Math.abs(num(r, "MIN_Q[var]", vt*ct))/1000, qTotMin: Math.abs(num(r, "MAX_Q[var]", vt*ct))/1000,
+        qTot: Math.abs(num(r, "AVG_Q[var]", vt*ct))/1000,
+        qTotMax: Math.max(qMaxRaw, qMinRaw)/1000,
+        qTotMin: Math.min(qMaxRaw, qMinRaw)/1000,
         s1: num(r, "AVG_S1[VA]", vt*ct)/1000, s2: num(r, "AVG_S2[VA]", vt*ct)/1000, s3: num(r, "AVG_S3[VA]", vt*ct)/1000,
         sTot: num(r, "AVG_S[VA]", vt*ct)/1000, sTotMax: num(r, "MAX_S[VA]", vt*ct)/1000, sTotMin: num(r, "MIN_S[VA]", vt*ct)/1000,
         pf1: Math.abs(num(r, "AVG_PF1[_]"))*100, pf2: Math.abs(num(r, "AVG_PF2[_]"))*100, pf3: Math.abs(num(r, "AVG_PF3[_]"))*100,
-        pfTot: Math.abs(num(r, "AVG_PF[_]"))*100, pfTotMax: Math.abs(num(r, "MIN_PF[_]"))*100, pfTotMin: Math.abs(num(r, "MAX_PF[_]"))*100,
+        pfTot: Math.abs(num(r, "AVG_PF[_]"))*100,
+        pfTotMax: Math.max(pfMaxRaw, pfMinRaw)*100,
+        pfTotMin: Math.min(pfMaxRaw, pfMinRaw)*100,
         f: num(r, "AVG_f[Hz]"), fMax: num(r, "MAX_f[Hz]"), fMin: num(r, "MIN_f[Hz]"),
         v1Deg: num(r, "AVG_V1[deg]"), v2Deg: num(r, "AVG_V2[deg]"), v3Deg: num(r, "AVG_V3[deg]"),
         a1Deg: num(r, "AVG_A1[deg]"), a2Deg: num(r, "AVG_A2[deg]"), a3Deg: num(r, "AVG_A3[deg]"),
@@ -455,6 +485,14 @@
   function avg(arr) { return arr.reduce((a,b)=>a+b,0) / (arr.length || 1); }
   function maxObj(arr, key) { return arr.reduce((best, cur) => cur[key] > best[key] ? cur : best, arr[0]); }
   function minObj(arr, key) { return arr.reduce((best, cur) => cur[key] < best[key] ? cur : best, arr[0]); }
+  function fmtNum(v, d = 2) { return (Math.abs(v) < Math.pow(10, -d) / 2 ? 0 : v).toFixed(d); }
+  function ieeeTddLimit(scr) {
+    if (scr < 20) return 5.0;
+    if (scr < 50) return 8.0;
+    if (scr < 100) return 12.0;
+    if (scr < 1000) return 15.0;
+    return 20.0;
+  }
 
   function renderHeader(mode) {
     const t = mode === 'basic' ? '전원 품질 기본 보고서' : '전원 품질 분석 보고서';
@@ -481,17 +519,19 @@
     const fullAddr = [baseAddr, detailAddr].filter(Boolean).join(' ') || "-";
 
     const wiring = document.getElementById('wiring').value;
+    const is3P3W = wiring.includes('3P3W');
     const trName = document.getElementById('trName').value || "TR-1";
     const trKva = parseFloat(document.getElementById('trKva').value) || 1000;
     const v1Nom = parseFloat(document.getElementById('v1Nom').value) || 22900;
     const v2Nom = parseFloat(document.getElementById('v2Nom').value) || 380;
-    const vPhaseNom = v2Nom / Math.sqrt(3);
+    const vPhaseNom = is3P3W ? v2Nom : (v2Nom / Math.sqrt(3));
     const zPct = parseFloat(document.getElementById('zPct').value) || 5.75;
     const vt = parseFloat(document.getElementById('vtRatio').value) || 1;
     const ct = parseFloat(document.getElementById('ctRatio').value) || 1;
 
     const data = parseInps(uploadedFiles.inps, vt, ct);
     const inis = parseInis(uploadedFiles.inis);
+    const evts = parseEvts(uploadedFiles.evts);
     if (!data) { alert("INPS 파일 데이터 형식을 읽을 수 없습니다."); return; }
 
     const N = data.length;
@@ -510,8 +550,17 @@
     const maxVLine = Math.max(...data.map(d=>Math.max(d.vl1Max, d.vl2Max, d.vl3Max)));
     const minVLine = Math.min(...data.map(d=>Math.min(d.vl1Min, d.vl2Min, d.vl3Min)));
 
-    const vDevPhaseMax = ((minVPhase - 220) / 220) * 100;
-    const vDevPhaseAvg = ((avgVPhase - 220) / 220) * 100;
+    // 입력된 정격 선간전압(v2Nom) 기준 상전압 변화율 산출 (220V 고정 제거)
+    const vDevPhaseUp = ((maxVPhase - vPhaseNom) / vPhaseNom) * 100;
+    const vDevPhaseDown = ((minVPhase - vPhaseNom) / vPhaseNom) * 100;
+    const vDevPhaseAbsMax = Math.max(Math.abs(vDevPhaseUp), Math.abs(vDevPhaseDown));
+    const vDevPhaseAvg = ((avgVPhase - vPhaseNom) / vPhaseNom) * 100;
+
+    // 선간전압 변화율 산출
+    const vDevLineUp = ((maxVLine - v2Nom) / v2Nom) * 100;
+    const vDevLineDown = ((minVLine - v2Nom) / v2Nom) * 100;
+    const vDevLineAbsMax = Math.max(Math.abs(vDevLineUp), Math.abs(vDevLineDown));
+    const vMatch = Math.abs(avgVPhase - vPhaseNom) / vPhaseNom <= 0.15;
 
     const avgA1 = avg(data.map(d=>d.a1)), avgA2 = avg(data.map(d=>d.a2)), avgA3 = avg(data.map(d=>d.a3));
     const avgATot = (avgA1 + avgA2 + avgA3) / 3;
@@ -546,27 +595,57 @@
 
     const avgFreq = avg(data.map(d=>d.f)), maxFreq = Math.max(...data.map(d=>d.fMax)), minFreq = Math.min(...data.map(d=>d.fMin));
 
-    // 단락전류(Isc) 및 TDD 계산
+    // 단락전류(Isc) 및 TDD 계산 (IEEE 519-2022 SCR별 기준 적용)
     const isc = (trKva * 1000) / (Math.sqrt(3) * v2Nom * (zPct / 100));
     const a1MaxVal = Math.max(...data.map(d=>d.a1Max)), a2MaxVal = Math.max(...data.map(d=>d.a2Max)), a3MaxVal = Math.max(...data.map(d=>d.a3Max));
     const il1 = a1MaxVal * 0.8, il2 = a2MaxVal * 0.8, il3 = a3MaxVal * 0.8;
     const scr1 = isc / (il1||1), scr2 = isc / (il2||1), scr3 = isc / (il3||1);
+    const lim1 = ieeeTddLimit(scr1), lim2 = ieeeTddLimit(scr2), lim3 = ieeeTddLimit(scr3);
     const ih1 = avgA1 * (avgTHDa1/100), ih2 = avgA2 * (avgTHDa2/100), ih3 = avgA3 * (avgTHDa3/100);
     const tdd1 = (ih1 / (il1||1)) * 100, tdd2 = (ih2 / (il2||1)) * 100, tdd3 = (ih3 / (il3||1)) * 100;
     const maxTDD = Math.max(tdd1, tdd2, tdd3);
     const avgTDD = (tdd1 + tdd2 + tdd3) / 3;
 
     // 적합성 판정 플래그
-    const passV = Math.abs(vDevPhaseMax) <= 10;
+    const passV = vDevPhaseAbsMax <= 10.0;
+    const passVL = vDevLineAbsMax <= 10.0;
     const passUV = maxUV <= 3.0;
     const passI = maxATot <= ratedA;
     const passUA = maxUA <= 30.0;
     const passPF = avgPF >= 90.0;
     const passLoad = maxLoadPct <= 100.0;
     const passTHDv = maxTHDv <= 8.0;
-    const passTDD = maxTDD <= 12.0;
+    const passTDD = (tdd1 <= lim1) && (tdd2 <= lim2) && (tdd3 <= lim3);
     const passFreq = Math.abs(maxFreq - 60) <= 0.2 && Math.abs(minFreq - 60) <= 0.2;
 
+    const failReasons = [
+      !passV ? '전압 변화율 초과' : '',
+      !passUV ? '전압 불평형률 초과' : '',
+      !passI ? '정격 전류 초과' : '',
+      !passUA ? '전류 불평형률 초과' : '',
+      !passPF ? '역률 기준 미달' : '',
+      !passLoad ? '변압기 정격 용량 초과' : '',
+      !passTHDv ? '전압 THD 초과' : '',
+      !passTDD ? '고조파 TDD 초과' : '',
+      !passFreq ? '주파수 허용범위 초과' : ''
+    ].filter(Boolean);
+    const allPass = failReasons.length === 0;
+
+    // 경영진 요약 종합 점수 산출
+    const pqScore = Math.max(0, 100
+      - (!passV ? 20 : 0)
+      - (!passUV ? 10 : 0)
+      - (!passI ? 10 : 0)
+      - (!passUA ? 15 : 0)
+      - (!passPF ? 20 : 0)
+      - (!passLoad ? 10 : 0)
+      - (!passTHDv ? 15 : 0)
+      - (!passTDD ? 15 : 0)
+      - (!passFreq ? 10 : 0));
+    const pqGrade = pqScore >= 90 ? 'A' : (pqScore >= 80 ? 'B' : (pqScore >= 70 ? 'C' : 'D'));
+    const pqColor = pqScore >= 90 ? '#16a34a' : (pqScore >= 80 ? '#0284c7' : (pqScore >= 70 ? '#f59e0b' : '#dc2626'));
+
+    const totalEvents = evts.trs + evts.intr + evts.dip + evts.swell + evts.inrush;
     const pages = [];
 
     // [페이지 1] 표지
@@ -618,16 +697,16 @@
         </tr>
         <tr>
           <td class="left">
-            • 전압, 전류, 역률, 전력 등 기본 전기 파라미터 측정<br>
-            • 전압/전류 불평형률 분석을 통한 부하 균형 상태 확인<br>
-            • 고조파 왜형률(THD/TDD) 측정을 통한 전원 품질 평가<br>
-            • 전기설비 안전 및 에너지 효율 개선을 위한 기초 자료 확보
+- 전압, 전류, 역률, 전력 등 기본 전기 파라미터 측정<br>
+- 전압/전류 불평형률 분석을 통한 부하 균형 상태 확인<br>
+- 고조파 왜형률(THD/TDD) 측정을 통한 전원 품질 평가<br>
+- 전기설비 안전 및 에너지 효율 개선을 위한 기초 자료 확보
           </td>
           <td class="left">
-            • 전기사업법 시행규칙 [별표 10] 전기품질 유지기준<br>
-            • 한국전력공사 전기공급약관 (제43조 역률 기준)<br>
-            • 전기안전관리자 직무고시 별지 제8호 서식<br>
-            • IEEE Std 519-2022 / EN50160 국제 전력품질 표준
+- 전기사업법 시행규칙 [별표 10] 전기품질 유지기준<br>
+- 한국전력공사 전기공급약관 (제43조 역률 기준)<br>
+- 전기안전관리자 직무고시 별지 제8호 서식<br>
+- IEEE Std 519-2022 / EN50160 국제 전력품질 표준
           </td>
         </tr>
       </table>
@@ -685,11 +764,11 @@
         </table>
 
         <div class="sub-title">종합의견</div>
-        <div class="warn-box">
-          • <b>전류 불평형률:</b> 평균 ${avgUA.toFixed(2)}% (최대 ${maxUA.toFixed(2)}%)로 판정 기준 30.0%를 ${passUA?'만족합니다.':'초과해 단상 부하 재배치 등 관리가 필요합니다.'}<br>
-          • <b>역률:</b> 평균 ${avgPF.toFixed(2)}%(무부하 제외)로 판정 기준 90% ${passPF?'이상으로 양호합니다.':'미만이어서 역률 개선 및 고조파 저감 검토가 필요합니다.'}<br>
-          • <b>설비 부하율:</b> 최대 피상전력 ${maxS.toFixed(2)}kVA (부하율 ${maxLoadPct.toFixed(1)}%)로 설비 용량(${trKva}kVA) 대비 ${passLoad?'적정 범위입니다.':'초과 구간이 관측되어 부하 관리가 필요합니다.'}<br>
-          • <b>전압 불평형률:</b> 평균 ${avgUV.toFixed(2)}%로 한전 기준 3.0% 이하이므로 적합합니다.
+        <div class="${(passUA && passPF && passLoad && passUV) ? 'info-box' : 'warn-box'}">
+- <b>전류 불평형률:</b> 평균 ${avgUA.toFixed(2)}% (최대 ${maxUA.toFixed(2)}%)로 판정 기준 30.0%를 ${passUA?'만족합니다.':'초과해 단상 부하 재배치 등 관리가 필요합니다.'}<br>
+- <b>역률:</b> 평균 ${avgPF.toFixed(2)}%(무부하 제외)로 판정 기준 90% ${passPF?'이상으로 양호합니다.':'미만이어서 역률 개선 및 고조파 저감 검토가 필요합니다.'}<br>
+- <b>설비 부하율:</b> 최대 피상전력 ${maxS.toFixed(2)}kVA (부하율 ${maxLoadPct.toFixed(1)}%)로 설비 용량(${trKva}kVA) 대비 ${passLoad?'적정 범위입니다.':'초과 구간이 관측되어 부하 관리가 필요합니다.'}<br>
+- <b>전압 불평형률:</b> 평균 ${avgUV.toFixed(2)}% (최대 ${maxUV.toFixed(2)}%)로 기준 3.0% ${passUV?'이하이므로 적합합니다.':'를 초과하므로 확인이 필요합니다.'}
         </div>
         <div class="note-text">
           ※ 전압 표기: 3상4선식(Y결선)은 직무고시 별지 제8호 서식에 따라 선간전압(L-L)을 기록합니다.<br>
@@ -715,9 +794,9 @@
         <thead><tr><th style="width:15%;">상태</th><th style="width:25%;">검토 항목</th><th>상세 진단 내용</th></tr></thead>
         <tbody>
           <tr><td><span class="badge-ok">정상</span></td><td>공칭전압 / 판정기준</td><td class="left">${wiring}, 공칭 상전압 ${vPhaseNom.toFixed(2)}V, 공칭 선간전압 ${v2Nom.toFixed(2)}V</td></tr>
-          <tr><td><span class="badge-ok">정상</span></td><td>결선 / 기준전압 해석</td><td class="left">실측 평균 상전압 ${avgVPhase.toFixed(2)}V / 선간전압 ${avgVLine.toFixed(2)}V (정격과 정합)</td></tr>
+          <tr><td><span class="${vMatch?'badge-ok':'badge-warn'}">${vMatch?'정상':'확인'}</span></td><td>결선 / 기준전압 해석</td><td class="left">실측 평균 상전압 ${avgVPhase.toFixed(2)}V / 선간전압 ${avgVLine.toFixed(2)}V (${vMatch ? '정격과 정합' : '입력 정격 선간전압(' + v2Nom + 'V)과 차이 큼 — 측정측 전압 확인 필요'})</td></tr>
           <tr><td><span class="badge-ok">정상</span></td><td>상전류 및 고조파 채널</td><td class="left">V1, V2, V3 및 A1, A2, A3, A4 전 채널 유효 데이터 확인</td></tr>
-          <tr><td><span class="badge-ok">정상</span></td><td>전력품질 이벤트 (EVTS)</td><td class="left">Dip(0건), Swell(0건), Transient(0건), Interruption(0건), Inrush(0건)</td></tr>
+          <tr><td><span class="${totalEvents===0?'badge-ok':'badge-warn'}">${totalEvents===0?'정상':'관측'}</span></td><td>전력품질 이벤트 (EVTS)</td><td class="left">Dip(${evts.dip}건), Swell(${evts.swell}건), Transient(${evts.trs}건), Interruption(${evts.intr}건), Inrush(${evts.inrush}건)</td></tr>
         </tbody>
       </table>
     `);
@@ -740,8 +819,8 @@
             <td rowspan="2"><span class="${passV?'badge-ok':'badge-ng'}">${passV?'적합':'부적합'}</span></td>
           </tr>
           <tr>
-            <td>변화율 [%]</td><td>${vDevPhaseMax.toFixed(2)}</td><td>0.00</td><td>${vDevPhaseAvg.toFixed(2)}</td>
-            <td>최대 ${Math.abs(vDevPhaseMax).toFixed(2)}% / ±10% 이내</td>
+            <td>변화율 [%]</td><td>${fmtNum(vDevPhaseUp)}</td><td>${fmtNum(vDevPhaseDown)}</td><td>${fmtNum(vDevPhaseAvg)}</td>
+            <td>최대 ${vDevPhaseAbsMax.toFixed(2)}% / ±10% 이내</td>
           </tr>
           <tr>
             <td rowspan="2"><b>전류</b></td>
@@ -790,14 +869,14 @@
           <tr>
             <td><b>주파수</b></td>
             <td>주파수 [Hz]</td><td>${maxFreq.toFixed(4)}</td><td>${minFreq.toFixed(4)}</td><td>${avgFreq.toFixed(4)}</td>
-            <td>편차 ${(maxFreq-60).toFixed(4)}Hz / ±0.2Hz 이내</td>
+            <td>편차 ${Math.max(Math.abs(maxFreq-60), Math.abs(minFreq-60)).toFixed(4)}Hz / ±0.2Hz 이내</td>
             <td><span class="${passFreq?'badge-ok':'badge-ng'}">${passFreq?'적합':'부적합'}</span></td>
           </tr>
         </tbody>
       </table>
-      <div class="warn-box">
-        <b>종합판정: ${(passV && passUA && passPF && passLoad) ? '적합' : '요주의'}</b><br>
-        ※ 요주의 사유: ${[!passUA?'전류 불평형률 초과':'', !passPF?'역률 기준 미달':'', !passLoad?'변압기 정격 용량 초과':'', !passTDD?'고조파 TDD 초과':''].filter(Boolean).join(', ') || '전 항목 기준 이내'}
+      <div class="${allPass ? 'info-box' : 'warn-box'}">
+        <b>종합판정: ${allPass ? '적합' : '요주의'}</b><br>
+        ※ ${allPass ? '판정 결과: 전 항목 기준 이내' : '요주의 사유: ' + failReasons.join(', ')}
       </div>
     `);
 
@@ -807,10 +886,10 @@
         ${renderHeader(mode)}
         <h2 class="sec-title">7. 경영진 요약 및 AI 분석 의견</h2>
         <div class="exec-grid">
-          <div class="score-card">
+          <div class="score-card" style="background:${pqColor} !important; box-shadow: inset 0 0 0 1000px ${pqColor};">
             <div class="lbl">전력 품질 점수</div>
-            <div class="grade">C</div>
-            <div class="pts">75점</div>
+            <div class="grade">${pqGrade}</div>
+            <div class="pts">${pqScore}점</div>
           </div>
           <div class="exec-chart-card"><canvas id="chartRadar"></canvas></div>
           <div class="exec-chart-card"><canvas id="chartPfBar"></canvas></div>
@@ -822,15 +901,15 @@
           <tbody>
             <tr><td><b>역률 (무부하 제외)</b></td><td><span class="${passPF?'badge-ok':'badge-ng'}">${passPF?'양호':'위험'}</span></td><td>${avgPF.toFixed(2)}%</td><td class="left">한전 기준(90%) 및 요금 기준(92%) 대비 미달 시 월 기본요금 페널티 할증이 발생합니다.</td></tr>
             <tr><td><b>전류 고조파 TDD</b></td><td><span class="${passTDD?'badge-ok':'badge-ng'}">${passTDD?'양호':'위험'}</span></td><td>최대 ${maxTDD.toFixed(1)}%</td><td class="left">비선형 부하(LED, SMPS, 인버터)에 의한 3차·5차 고조파 유입으로 중성선 및 변압기 발열 주의.</td></tr>
-            <tr><td><b>전류 불평형률</b></td><td><span class="${passUA?'badge-ok':'badge-ng'}">${passUA?'양호':'위험'}</span></td><td>평균 ${avgUA.toFixed(1)}%</td><td class="left">특정 상(L1)에 단상 부하가 집중되어 있습니다. 각 상 간 부하 균등 분배가 필요합니다.</td></tr>
-            <tr><td><b>전압 변동 / THD</b></td><td><span class="badge-ok">양호</span></td><td>THD ${maxTHDv.toFixed(2)}%</td><td class="left">공급 전압 안정도 및 전압 파형 왜형률은 기준(8%) 대비 매우 안정적입니다.</td></tr>
+            <tr><td><b>전류 불평형률</b></td><td><span class="${passUA?'badge-ok':'badge-ng'}">${passUA?'양호':'위험'}</span></td><td>평균 ${avgUA.toFixed(1)}%</td><td class="left">상 간 단상 부하 편중 여부를 확인하고 필요 시 균등 분배하십시오.</td></tr>
+            <tr><td><b>전압 변동 / THD</b></td><td><span class="${(passV && passTHDv)?'badge-ok':'badge-ng'}">${(passV && passTHDv)?'양호':'위험'}</span></td><td>편차 ${vDevPhaseAbsMax.toFixed(2)}% / THD ${maxTHDv.toFixed(2)}%</td><td class="left">공급 전압 변동(±10%) 및 전압 파형 왜형률(8%) 기준 대비 평가 결과입니다.</td></tr>
           </tbody>
         </table>
 
         <div class="sub-title">중성선 전류 스트레스 지수 (NCSI) 및 KEC 규정 검토</div>
         <div class="info-box">
-          • <b>중성선(A4/An) 전류:</b> 평균 ${avg(data.map(d=>d.an)).toFixed(2)} A / 최대 ${Math.max(...data.map(d=>d.anMax)).toFixed(2)} A (상전류 평균 대비 ${(avg(data.map(d=>d.an))/avgATot*100).toFixed(1)}%)<br>
-          • <b>KEC 231.3.2 검토:</b> 3배수 영상분 고조파(3차·9차·15차)가 중성선에 중첩되어 흐르므로 중성선 단면적 및 과부하 보호 협조 점검을 권장합니다.
+- <b>중성선(A4/An) 전류:</b> 평균 ${avg(data.map(d=>d.an)).toFixed(2)} A / 최대 ${Math.max(...data.map(d=>d.anMax)).toFixed(2)} A (상전류 평균 대비 ${(avg(data.map(d=>d.an))/(avgATot||1)*100).toFixed(1)}%)<br>
+- <b>KEC 231.3.2 검토:</b> 3배수 영상분 고조파(3차·9차·15차)가 중성선에 중첩되어 흐르므로 중성선 단면적 및 과부하 보호 협조 점검을 권장합니다.
         </div>
       `);
 
@@ -859,9 +938,9 @@
 
         <div class="sub-title">나. 선간 전압 (L1-L2, L2-L3, L3-L1) 추이 및 분석결과</div>
         <div class="chart-box-sm"><canvas id="chartVLine"></canvas></div>
-        <div class="info-box">
-          • <b>상전압 분석:</b> 평균 ${avgVPhase.toFixed(2)}V (최대 ${maxVPhase.toFixed(2)}V, 최소 ${minVPhase.toFixed(2)}V), 표준전압 대비 최대 편차 ${vDevPhaseMax.toFixed(2)}%로 <b>적합</b>합니다.<br>
-          • <b>선간전압 분석:</b> 평균 ${avgVLine.toFixed(2)}V (최대 ${maxVLine.toFixed(2)}V, 최소 ${minVLine.toFixed(2)}V), 정격(${v2Nom}V) 대비 편차 ±10% 이내로 <b>적합</b>합니다.
+        <div class="${(passV && passVL)?'info-box':'warn-box'}">
+- <b>상전압 분석:</b> 평균 ${avgVPhase.toFixed(2)}V (최대 ${maxVPhase.toFixed(2)}V, 최소 ${minVPhase.toFixed(2)}V), 기준 상전압(${vPhaseNom.toFixed(1)}V) 대비 편차 +${fmtNum(Math.max(0,vDevPhaseUp))}% / ${fmtNum(vDevPhaseDown)}% (최대 ${vDevPhaseAbsMax.toFixed(2)}%)로 <b>${passV?'적합':'부적합'}</b>합니다.<br>
+- <b>선간전압 분석:</b> 평균 ${avgVLine.toFixed(2)}V (최대 ${maxVLine.toFixed(2)}V, 최소 ${minVLine.toFixed(2)}V), 정격(${v2Nom}V) 대비 최대 편차 ${vDevLineAbsMax.toFixed(2)}%로 <b>${passVL?'적합':'부적합'}</b>합니다.
         </div>
       `);
 
@@ -884,8 +963,8 @@
 
         <div class="sub-title">나. 전류 불평형률 추이 그래프 (기준: 30% 이하)</div>
         <div class="chart-box-sm"><canvas id="chartUnbal"></canvas></div>
-        <div class="warn-box">
-          • <b>분석결과:</b> 3상 평균 전류는 ${avgATot.toFixed(2)}A이며, 전류 불평형률은 평균 ${avgUA.toFixed(2)}% (최대 ${maxUA.toFixed(2)}%)로 직무고시 기준(30.0% 이하) 대비 <b>${passUA?'적합':'요주의'}</b> 상태입니다. 단상 부하의 상간 재배치를 권장합니다.
+        <div class="${passUA?'info-box':'warn-box'}">
+- <b>분석결과:</b> 3상 평균 전류는 ${avgATot.toFixed(2)}A이며, 전류 불평형률은 평균 ${avgUA.toFixed(2)}% (최대 ${maxUA.toFixed(2)}%)로 직무고시 기준(30.0% 이하) 대비 <b>${passUA?'적합':'요주의'}</b> 상태입니다.${passUA ? '' : ' 단상 부하의 상간 재배치를 권장합니다.'}
         </div>
       `);
 
@@ -899,7 +978,7 @@
           <tbody>
             <tr>
               <td><b>평균값</b></td><td>${avg(data.map(d=>d.pf1)).toFixed(2)}</td><td>${avg(data.map(d=>d.pf2)).toFixed(2)}</td><td>${avg(data.map(d=>d.pf3)).toFixed(2)}</td>
-              <td><b class="${passPF?'badge-ok':'badge-ng'}">${avgPF.toFixed(2)}%</b></td><td>100.00%</td><td><b>고조파 왜곡형</b></td>
+              <td><b class="${passPF?'badge-ok':'badge-ng'}">${avgPF.toFixed(2)}%</b></td><td>${(Math.cos(avg(data.map(d=>d.v1Deg-d.a1Deg))*Math.PI/180)*100).toFixed(2)}%</td><td><b>${passPF ? '양호' : '유도성/고조파 확인'}</b></td>
             </tr>
           </tbody>
         </table>
@@ -912,7 +991,7 @@
           <div class="vector-item"><div>전체 평균 벡터도</div><canvas id="vecAvg" width="160" height="160"></canvas></div>
         </div>
         <div class="info-box">
-          • <b>벡터 및 역률 진단:</b> 기본파 전압-전류 위상차(평균 L1: ${(avg(data.map(d=>d.v1Deg - d.a1Deg))).toFixed(1)}°, L2: ${(avg(data.map(d=>d.v2Deg - d.a2Deg))).toFixed(1)}°, L3: ${(avg(data.map(d=>d.v3Deg - d.a3Deg))).toFixed(1)}°)는 작으나, 전류 고조파(THD ${avgTHDa.toFixed(1)}%)에 의해 총역률(${avgPF.toFixed(2)}%)이 저하되었습니다. 단순 콘덴서 투입 시 공진 우려가 있으므로 직렬 리액터(6%) 또는 고조파 필터 병용이 필요합니다.
+- <b>벡터 및 역률 진단:</b> 기본파 전압-전류 위상차(평균 L1: ${(avg(data.map(d=>d.v1Deg - d.a1Deg))).toFixed(1)}°, L2: ${(avg(data.map(d=>d.v2Deg - d.a2Deg))).toFixed(1)}°, L3: ${(avg(data.map(d=>d.v3Deg - d.a3Deg))).toFixed(1)}°), 전류 고조파 평균(THD ${avgTHDa.toFixed(1)}%), 총역률(${avgPF.toFixed(2)}%)입니다. 콘덴서 보강 시 고조파 공진 방지를 위해 직렬 리액터(6%) 병용을 권장합니다.
         </div>
       `);
 
@@ -931,8 +1010,8 @@
         </table>
         <div class="chart-box"><canvas id="chartPower"></canvas></div>
         <div class="info-box">
-          • <b>변압기 부하율 분석:</b> 설비 용량 ${trKva}kVA 대비 평균 부하율은 <b>${avgLoadPct.toFixed(2)}%</b>, 순간 최대 부하율은 <b>${maxLoadPct.toFixed(2)}%</b>(${maxS.toFixed(2)}kVA)입니다.<br>
-          • 권장 부하율 범위(30~80%) 대비 평균치는 적정 수준이나, 피크 부하 발생 시 정격 용량에 근접/초과할 경우 지속적인 모니터링이 요구됩니다.
+- <b>변압기 부하율 분석:</b> 설비 용량 ${trKva}kVA 대비 평균 부하율은 <b>${avgLoadPct.toFixed(2)}%</b>, 순간 최대 부하율은 <b>${maxLoadPct.toFixed(2)}%</b>(${maxS.toFixed(2)}kVA)입니다.<br>
+- 권장 부하율 범위(30~80%) 대비 평균치는 ${avgLoadPct<=80?'적정 수준':'높은 수준'}이며, 피크 부하 발생 시 정격 용량에 근접/초과할 경우 지속적인 모니터링이 요구됩니다.
         </div>
       `);
 
@@ -946,11 +1025,11 @@
 
         <div class="sub-title">나. IEEE Std.519-2022 기반 각상별 총 수요 왜형률 (TDD) 평가</div>
         <table class="rpt-table">
-          <thead><tr><th>상</th><th>단락전류 Isc [A]</th><th>최대부하전류 IL [A]</th><th>단락비 (SCR)</th><th>전류 THD [%]</th><th>고조파 전류 Ih [A]</th><th>측정 TDD [%]</th><th>판정</th></tr></thead>
+          <thead><tr><th>상</th><th>단락전류 Isc [A]</th><th>최대부하전류 IL [A]</th><th>단락비 (SCR)</th><th>전류 THD [%]</th><th>고조파 전류 Ih [A]</th><th>측정 TDD [%]</th><th>판정 (기준)</th></tr></thead>
           <tbody>
-            <tr><td><b>L1</b></td><td>${isc.toFixed(2)}</td><td>${il1.toFixed(2)}</td><td>${scr1.toFixed(2)}</td><td>${avgTHDa1.toFixed(2)}</td><td>${ih1.toFixed(2)}</td><td><b>${tdd1.toFixed(2)}%</b></td><td><span class="${tdd1<=5?'badge-ok':'badge-ng'}">${tdd1<=5?'적합':'부적합'}</span></td></tr>
-            <tr><td><b>L2</b></td><td>${isc.toFixed(2)}</td><td>${il2.toFixed(2)}</td><td>${scr2.toFixed(2)}</td><td>${avgTHDa2.toFixed(2)}</td><td>${ih2.toFixed(2)}</td><td><b>${tdd2.toFixed(2)}%</b></td><td><span class="${tdd2<=12?'badge-ok':'badge-ng'}">${tdd2<=12?'적합':'부적합'}</span></td></tr>
-            <tr><td><b>L3</b></td><td>${isc.toFixed(2)}</td><td>${il3.toFixed(2)}</td><td>${scr3.toFixed(2)}</td><td>${avgTHDa3.toFixed(2)}</td><td>${ih3.toFixed(2)}</td><td><b>${tdd3.toFixed(2)}%</b></td><td><span class="${tdd3<=8?'badge-ok':'badge-ng'}">${tdd3<=8?'적합':'부적합'}</span></td></tr>
+            <tr><td><b>L1</b></td><td>${isc.toFixed(2)}</td><td>${il1.toFixed(2)}</td><td>${scr1.toFixed(2)}</td><td>${avgTHDa1.toFixed(2)}</td><td>${ih1.toFixed(2)}</td><td><b>${tdd1.toFixed(2)}%</b></td><td><span class="${tdd1<=lim1?'badge-ok':'badge-ng'}">${tdd1<=lim1?'적합':'부적합'} (≤${lim1}%)</span></td></tr>
+            <tr><td><b>L2</b></td><td>${isc.toFixed(2)}</td><td>${il2.toFixed(2)}</td><td>${scr2.toFixed(2)}</td><td>${avgTHDa2.toFixed(2)}</td><td>${ih2.toFixed(2)}</td><td><b>${tdd2.toFixed(2)}%</b></td><td><span class="${tdd2<=lim2?'badge-ok':'badge-ng'}">${tdd2<=lim2?'적합':'부적합'} (≤${lim2}%)</span></td></tr>
+            <tr><td><b>L3</b></td><td>${isc.toFixed(2)}</td><td>${il3.toFixed(2)}</td><td>${scr3.toFixed(2)}</td><td>${avgTHDa3.toFixed(2)}</td><td>${ih3.toFixed(2)}</td><td><b>${tdd3.toFixed(2)}%</b></td><td><span class="${tdd3<=lim3?'badge-ok':'badge-ng'}">${tdd3<=lim3?'적합':'부적합'} (≤${lim3}%)</span></td></tr>
           </tbody>
         </table>
       `);
@@ -961,8 +1040,8 @@
         <h2 class="sec-title">13. 주파수 분석 및 역률·고조파 보상 대책</h2>
         <div class="sub-title">가. 전원 주파수 추이 (전기사업법 기준: 60Hz ±0.2Hz)</div>
         <div class="chart-box-sm"><canvas id="chartFreq"></canvas></div>
-        <div class="info-box">
-          • <b>주파수 분석결과:</b> 평균 ${avgFreq.toFixed(3)}Hz (최소 ${minFreq.toFixed(3)}Hz ~ 최대 ${maxFreq.toFixed(3)}Hz), 최대 편차 ${(maxFreq-60).toFixed(3)}Hz로 허용오차(±0.2Hz) 이내 <b>적합</b>합니다.
+        <div class="${passFreq?'info-box':'warn-box'}">
+- <b>주파수 분석결과:</b> 평균 ${avgFreq.toFixed(3)}Hz (최소 ${minFreq.toFixed(3)}Hz ~ 최대 ${maxFreq.toFixed(3)}Hz), 최대 편차 ${Math.max(Math.abs(maxFreq-60), Math.abs(minFreq-60)).toFixed(3)}Hz로 허용오차(±0.2Hz) ${passFreq?'이내 <b>적합</b>':'초과 <b>부적합</b>'}합니다.
         </div>
 
         <div class="sub-title">나. 각상 유효/무효전력 및 역률 보상 기술 검토</div>
@@ -975,13 +1054,17 @@
           </tbody>
         </table>
         <div class="warn-box">
-          ※ <b>설치 권고사항:</b> 현재 계통은 기본파 위상차보다 고조파 왜곡(THDi ${avgTHDa.toFixed(1)}%)에 의한 왜곡 역률 저하 비중이 높습니다. 일반 진상콘덴서 단독 투입 시 고조파 공진 및 과전류 소손 위험이 있으므로, <b>6% 직렬 리액터(Detuned Reactor) 병설</b> 또는 <b>능동형 고조파 필터(AHF)</b> 적용을 권장합니다.
+          ※ <b>설치 권고사항:</b> 일반 진상콘덴서 단독 투입 시 고조파 공진 및 과전류 소손 위험이 있으므로, 역률 보강 및 고조파(THDi ${avgTHDa.toFixed(1)}%) 관리를 위해 <b>6% 직렬 리액터(Detuned Reactor) 병설</b> 또는 <b>능동형 고조파 필터(AHF)</b> 적용을 권장합니다.
         </div>
       `);
 
       // [페이지 13] K-Factor 분석 및 EN50160 적합성 평가
       const kFactor = 35.77;
       const thdf = Math.sqrt((1 + 0.1) / (1 + kFactor * 0.1));
+      const enFreqOk = minFreq >= 59.4 && maxFreq <= 60.6;
+      const enUvOk = maxUV <= 2.0;
+      const enEvtOk = totalEvents === 0;
+      const enAllOk = enFreqOk && passV && enUvOk && passTHDv && enEvtOk;
       pages.push(`
         ${renderHeader(mode)}
         <h2 class="sec-title">14. K-Factor 분석 및 EN50160 국제 표준 평가</h2>
@@ -989,7 +1072,7 @@
         <table class="rpt-table">
           <thead><tr><th>산출 K-Factor</th><th>권장 변압기 등급</th><th>용량 감소 계수 (THDF)</th><th>명판 정격 용량</th><th>고조파 감안 허용 용량</th><th>위험도 판정</th></tr></thead>
           <tbody>
-            <tr><td><b>${kFactor.toFixed(2)}</b></td><td>K-20 이상 권장</td><td>${thdf.toFixed(2)}</td><td>${trKva.toFixed(2)} kVA</td><td><b>${(trKva*thdf).toFixed(2)} kVA</b></td><td><span class="badge-warn">주의 (비선형 부하)</span></td></tr>
+            <tr><td><b>${kFactor.toFixed(2)}</b></td><td>K-20 이상 권장</td><td>${thdf.toFixed(2)}</td><td>${trKva.toFixed(2)} kVA</td><td><b>${(trKva*thdf).toFixed(2)} kVA</b></td><td><span class="badge-warn">주의 (참고치)</span></td></tr>
           </tbody>
         </table>
 
@@ -997,14 +1080,14 @@
         <table class="rpt-table">
           <thead><tr><th>구분</th><th>파라미터</th><th>EN50160 기준</th><th>측정값</th><th>판정</th></tr></thead>
           <tbody>
-            <tr><td>주파수</td><td>전원 주파수</td><td>60Hz ±1.0% (59.4~60.6Hz)</td><td>${avgFreq.toFixed(2)}Hz (${minFreq.toFixed(2)}~${maxFreq.toFixed(2)})</td><td><span class="badge-ok">✔ 적합</span></td></tr>
-            <tr><td>전압 크기</td><td>공급전압 변동</td><td>공칭전압 ±10.0%</td><td>평균 ${vDevPhaseAvg.toFixed(2)}% (최대 ${Math.abs(vDevPhaseMax).toFixed(2)}%)</td><td><span class="badge-ok">✔ 적합</span></td></tr>
-            <tr><td>전압 불평형</td><td>역상분 전압 불평형률</td><td>2.0% 이하</td><td>평균 ${avgUV.toFixed(2)}% (최대 ${maxUV.toFixed(2)}%)</td><td><span class="badge-ok">✔ 적합</span></td></tr>
-            <tr><td>전압 고조파</td><td>전압 종합 왜형률 (THDu)</td><td>8.0% 이하</td><td>최대 ${maxTHDv.toFixed(2)}% (평균 ${avgTHDv.toFixed(2)}%)</td><td><span class="badge-ok">✔ 적합</span></td></tr>
-            <tr><td>순간 이벤트</td><td>Dip / Swell / Interruption</td><td>심각 이벤트 없을 것</td><td>0 건</td><td><span class="badge-ok">✔ 적합</span></td></tr>
+            <tr><td>주파수</td><td>전원 주파수</td><td>60Hz ±1.0% (59.4~60.6Hz)</td><td>${avgFreq.toFixed(2)}Hz (${minFreq.toFixed(2)}~${maxFreq.toFixed(2)})</td><td><span class="${enFreqOk?'badge-ok':'badge-ng'}">${enFreqOk?'✔ 적합':'✖ 부적합'}</span></td></tr>
+            <tr><td>전압 크기</td><td>공급전압 변동</td><td>공칭전압 ±10.0%</td><td>평균 ${fmtNum(vDevPhaseAvg)}% (최대 ${vDevPhaseAbsMax.toFixed(2)}%)</td><td><span class="${passV?'badge-ok':'badge-ng'}">${passV?'✔ 적합':'✖ 부적합'}</span></td></tr>
+            <tr><td>전압 불평형</td><td>역상분 전압 불평형률</td><td>2.0% 이하</td><td>평균 ${avgUV.toFixed(2)}% (최대 ${maxUV.toFixed(2)}%)</td><td><span class="${enUvOk?'badge-ok':'badge-ng'}">${enUvOk?'✔ 적합':'✖ 부적합'}</span></td></tr>
+            <tr><td>전압 고조파</td><td>전압 종합 왜형률 (THDu)</td><td>8.0% 이하</td><td>최대 ${maxTHDv.toFixed(2)}% (평균 ${avgTHDv.toFixed(2)}%)</td><td><span class="${passTHDv?'badge-ok':'badge-ng'}">${passTHDv?'✔ 적합':'✖ 부적합'}</span></td></tr>
+            <tr><td>순간 이벤트</td><td>Dip / Swell / Interruption</td><td>심각 이벤트 없을 것</td><td>${totalEvents} 건</td><td><span class="${enEvtOk?'badge-ok':'badge-warn'}">${enEvtOk?'✔ 적합':'▲ 확인'}</span></td></tr>
           </tbody>
         </table>
-        <div class="info-box"><b>EN50160 종합 판정:</b> 전압 품질 및 주파수 안정성 전 항목이 EN50160 국제 표준 기준을 완벽히 충족합니다.</div>
+        <div class="${enAllOk?'info-box':'warn-box'}"><b>EN50160 종합 판정:</b> ${enAllOk ? '전압 품질 및 주파수 안정성 전 항목이 EN50160 국제 표준 기준을 충족합니다.' : '일부 항목이 기준을 초과하거나 이벤트가 관측되어 상세 점검이 필요합니다.'}</div>
       `);
     }
 
@@ -1016,12 +1099,12 @@
       <table class="rpt-table">
         <thead><tr><th>평가 항목</th><th>측정값</th><th>적용 기준</th><th>근거 법령 / 표준</th><th>최종 판정</th></tr></thead>
         <tbody>
-          <tr><td><b>전압 변화량</b></td><td>${vDevPhaseAvg.toFixed(2)}% (최대 ${Math.abs(vDevPhaseMax).toFixed(2)}%)</td><td>±10.00% 이내</td><td>전기사업법 시행규칙 별표3</td><td><span class="${passV?'badge-ok':'badge-ng'}">${passV?'✔ 적합':'✖ 부적합'}</span></td></tr>
+          <tr><td><b>전압 변화량</b></td><td>${fmtNum(vDevPhaseAvg)}% (최대 ${vDevPhaseAbsMax.toFixed(2)}%)</td><td>±10.00% 이내</td><td>전기사업법 시행규칙 별표3</td><td><span class="${passV?'badge-ok':'badge-ng'}">${passV?'✔ 적합':'✖ 부적합'}</span></td></tr>
           <tr><td><b>전압 불평형률</b></td><td>${avgUV.toFixed(2)}% (최대 ${maxUV.toFixed(2)}%)</td><td>3.00% 이하</td><td>KEC / 전기안전관리자 직무고시</td><td><span class="${passUV?'badge-ok':'badge-ng'}">${passUV?'✔ 적합':'✖ 부적합'}</span></td></tr>
           <tr><td><b>전류 불평형률</b></td><td>${avgUA.toFixed(2)}% (최대 ${maxUA.toFixed(2)}%)</td><td>30.00% 이하</td><td>전기안전관리자 직무고시 별지 제8호</td><td><span class="${passUA?'badge-ok':'badge-ng'}">${passUA?'✔ 적합':'▲ 요주의'}</span></td></tr>
           <tr><td><b>역률 (무부하 제외)</b></td><td>${avgPF.toFixed(2)}%</td><td>90.00% 이상</td><td>KEC / 한전 전기공급약관</td><td><span class="${passPF?'badge-ok':'badge-ng'}">${passPF?'✔ 적합':'▲ 요주의'}</span></td></tr>
           <tr><td><b>전압 고조파 (THDu)</b></td><td>평균 ${avgTHDv.toFixed(2)}% (최대 ${maxTHDv.toFixed(2)}%)</td><td>8.00% 이하</td><td>IEEE Std 519-2022 / 직무고시</td><td><span class="${passTHDv?'badge-ok':'badge-ng'}">${passTHDv?'✔ 적합':'✖ 부적합'}</span></td></tr>
-          <tr><td><b>전류 고조파 (TDD)</b></td><td>평균 ${avgTDD.toFixed(2)}% (최대 ${maxTDD.toFixed(2)}%)</td><td>SCR별 차등 (5~12%)</td><td>IEEE Std 519-2022 Table 1</td><td><span class="${passTDD?'badge-ok':'badge-ng'}">${passTDD?'✔ 적합':'▲ 요주의'}</span></td></tr>
+          <tr><td><b>전류 고조파 (TDD)</b></td><td>평균 ${avgTDD.toFixed(2)}% (최대 ${maxTDD.toFixed(2)}%)</td><td>SCR별 차등 (5~20%)</td><td>IEEE Std 519-2022 Table 1</td><td><span class="${passTDD?'badge-ok':'badge-ng'}">${passTDD?'✔ 적합':'▲ 요주의'}</span></td></tr>
           <tr><td><b>주파수 편차</b></td><td>${minFreq.toFixed(2)} ~ ${maxFreq.toFixed(2)} Hz</td><td>60Hz ±0.20Hz</td><td>전기사업법 제18조</td><td><span class="${passFreq?'badge-ok':'badge-ng'}">${passFreq?'✔ 적합':'✖ 부적합'}</span></td></tr>
         </tbody>
       </table>
@@ -1053,12 +1136,12 @@
     document.getElementById('printBtn').style.display = 'inline-block';
 
     if (mode === 'advanced') {
-      setTimeout(() => renderAllCharts(data, avgPF, passUA, passPF, passTDD), 100);
+      setTimeout(() => renderAllCharts(data, avgPF, { passV, passUV, passUA, passPF, passLoad, passTHDv, passTDD, passFreq }), 100);
     }
     window.scrollTo({ top: wrapper.offsetTop, behavior: 'smooth' });
   }
 
-  function renderAllCharts(data, avgPF, passUA, passPF, passTDD) {
+  function renderAllCharts(data, avgPF, flags) {
     chartInstances.forEach(c => c.destroy());
     chartInstances = [];
 
@@ -1080,7 +1163,14 @@
         labels: ['역률', '전압THD', '전류TDD', '전압불평형', '부하율', '주파수'],
         datasets: [{
           label: '품질 지수',
-          data: [passPF?95:45, 98, passTDD?95:35, 98, 90, 100],
+          data: [
+            flags.passPF ? 95 : 45,
+            flags.passTHDv ? 98 : 40,
+            flags.passTDD ? 95 : 35,
+            flags.passUV ? 98 : 45,
+            flags.passLoad ? 90 : 40,
+            flags.passFreq ? 100 : 45
+          ],
           backgroundColor: 'rgba(2, 132, 199, 0.22)', borderColor: '#0284c7', borderWidth: 1.8, pointBackgroundColor: '#dc2626', pointRadius: 2.5
         }]
       },
@@ -1099,14 +1189,15 @@
     }));
 
     // 2. 역률 기준 비교 바 차트
+    const pfYMin = Math.min(75, Math.floor(avgPF / 10) * 10);
     chartInstances.push(new Chart(document.getElementById('chartPfBar'), {
       type: 'bar',
       data: {
         labels: ['현재역률', '기준(90%)', '한전(92%)', '권장(95%)'],
         datasets: [{
           label: '역률 [%]',
-          data: [avgPF.toFixed(2), 90, 92, 95],
-          backgroundColor: ['#dc2626', '#64748b', '#d97706', '#16a34a'],
+          data: [Number(avgPF.toFixed(2)), 90, 92, 95],
+          backgroundColor: [flags.passPF ? '#16a34a' : '#dc2626', '#64748b', '#d97706', '#0284c7'],
           barPercentage: 0.6
         }]
       },
@@ -1115,7 +1206,7 @@
         layout: { padding: { top: 8, right: 8, bottom: 4, left: 4 } },
         scales: {
           x: { ticks: { font: { size: 9, weight: 'bold' }, maxRotation: 0 } },
-          y: { min: 75, max: 100, ticks: { font: { size: 8.5 } } }
+          y: { min: pfYMin, max: 100, ticks: { font: { size: 8.5 } } }
         },
         plugins: { legend: { display: false } }
       }
@@ -1242,10 +1333,20 @@
       options: commonOpts('주파수 [Hz]')
     }));
 
-    // 12. 3상 위상 벡터도 Canvas 렌더링
-    drawPhasor('vecMax', data[0]);
-    drawPhasor('vecMin', data[data.length - 1]);
-    drawPhasor('vecAvg', data[Math.floor(data.length / 2)]);
+    // 12. 3상 위상 벡터도 Canvas 렌더링 (실제 최대/최소 부하 시점 및 평균 위상 반영)
+    const maxRow = maxObj(data, 'sTot');
+    const minRow = minObj(data, 'sTot');
+    const avgRow = {
+      v1Deg: avg(data.map(d=>d.v1Deg)),
+      v2Deg: avg(data.map(d=>d.v2Deg)),
+      v3Deg: avg(data.map(d=>d.v3Deg)),
+      a1Deg: avg(data.map(d=>d.a1Deg)),
+      a2Deg: avg(data.map(d=>d.a2Deg)),
+      a3Deg: avg(data.map(d=>d.a3Deg))
+    };
+    drawPhasor('vecMax', maxRow);
+    drawPhasor('vecMin', minRow);
+    drawPhasor('vecAvg', avgRow);
   }
 
   function drawPhasor(canvasId, row) {
